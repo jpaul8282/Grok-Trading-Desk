@@ -1,0 +1,204 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidDeskConfig(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.executionMode in ['PAPER', 'BINANCE_TESTNET', 'BINANCE_LIVE'] &&
+             data.paperCashUsdt is number && data.paperCashUsdt >= 0 && data.paperCashUsdt <= 100000000 &&
+             data.maxPositionPct is number && data.maxPositionPct >= 1 && data.maxPositionPct <= 100 &&
+             data.maxRiskPerTradePct is number && data.maxRiskPerTradePct >= 0.1 && data.maxRiskPerTradePct <= 25 &&
+             data.dailyLossLimitUsd is number && data.dailyLossLimitUsd >= 10 && data.dailyLossLimitUsd <= 10000000 &&
+             data.maxOpenPositions is int && data.maxOpenPositions >= 1 && data.maxOpenPositions <= 20 &&
+             data.watchedPairs is list && data.watchedPairs.size() >= 1 && data.watchedPairs.size() <= 15 &&
+             data.watchedPairs[0] is string && data.watchedPairs[0].size() >= 3 && data.watchedPairs[0].size() <= 20 &&
+             data.deskDirective is string && data.deskDirective.size() >= 1 && data.deskDirective.size() <= 4000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPosition(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 20 &&
+             data.side in ['LONG'] &&
+             data.quantity is number && data.quantity > 0 &&
+             data.entryPrice is number && data.entryPrice > 0 &&
+             data.notionalUsd is number && data.notionalUsd > 0 &&
+             data.stopLoss is number && data.stopLoss > 0 &&
+             data.takeProfit is number && data.takeProfit > 0 &&
+             data.invalidationCondition is string && data.invalidationCondition.size() >= 1 && data.invalidationCondition.size() <= 500 &&
+             data.status in ['OPEN', 'CLOSED_TP', 'CLOSED_SL', 'CLOSED_MANUAL'] &&
+             (!('exitPrice' in data) || (data.exitPrice is number && data.exitPrice > 0)) &&
+             (!('realizedPnlUsd' in data) || data.realizedPnlUsd is number) &&
+             data.tradeLogId is string && data.tradeLogId.size() >= 1 && data.tradeLogId.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTradeLog(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 20 &&
+             data.outcome in [
+               'EXECUTED_PAPER',
+               'EXECUTED_BINANCE',
+               'REJECTED_BY_SKEPTIC',
+               'REJECTED_BY_RISK',
+               'NO_TRADE_NO_EVIDENCE',
+               'NO_TRADE_NOISE',
+               'HALTED_TOOL_FAILURE'
+             ] &&
+             data.executionMode in ['PAPER', 'BINANCE_TESTNET', 'BINANCE_LIVE'] &&
+             data.scoutSummary is string && data.scoutSummary.size() <= 1500 &&
+             data.analystThesis is string && data.analystThesis.size() <= 1500 &&
+             data.invalidationCondition is string && data.invalidationCondition.size() <= 500 &&
+             data.skepticVerdict is string && data.skepticVerdict.size() <= 1500 &&
+             data.riskDecision is string && data.riskDecision.size() <= 1500 &&
+             data.executorReport is string && data.executorReport.size() <= 1500 &&
+             data.direction in ['LONG', 'FLAT'] &&
+             data.approvedNotionalUsd is number && data.approvedNotionalUsd >= 0 &&
+             (!('fillPrice' in data) || (data.fillPrice is number && data.fillPrice > 0)) &&
+             (!('fillQuantity' in data) || (data.fillQuantity is number && data.fillQuantity > 0)) &&
+             (!('stopLoss' in data) || (data.stopLoss is number && data.stopLoss > 0)) &&
+             (!('takeProfit' in data) || (data.takeProfit is number && data.takeProfit > 0)) &&
+             (!('binanceOrderId' in data) || (data.binanceOrderId is string && data.binanceOrderId.size() <= 100)) &&
+             data.status in ['LOGGED_ONLY', 'OPEN', 'CLOSED'] &&
+             (!('exitPrice' in data) || (data.exitPrice is number && data.exitPrice > 0)) &&
+             (!('realizedPnlUsd' in data) || data.realizedPnlUsd is number) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get, list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(settingId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'executionMode', 'paperCashUsdt', 'maxPositionPct',
+                         'maxRiskPerTradePct', 'dailyLossLimitUsd', 'maxOpenPositions',
+                         'watchedPairs', 'deskDirective', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'executionMode', 'paperCashUsdt', 'maxPositionPct',
+                         'maxRiskPerTradePct', 'dailyLossLimitUsd', 'maxOpenPositions',
+                         'watchedPairs', 'deskDirective', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidDeskConfig(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(settingId) &&
+                       isValidDeskConfig(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'executionMode', 'paperCashUsdt', 'maxPositionPct',
+                         'maxRiskPerTradePct', 'dailyLossLimitUsd', 'maxOpenPositions',
+                         'watchedPairs', 'deskDirective', 'updatedAt'
+                       ]);
+
+      allow delete: if false;
+    }
+
+    match /users/{userId}/positions/{positionId} {
+      allow get, list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(positionId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'symbol', 'side', 'quantity', 'entryPrice',
+                         'notionalUsd', 'stopLoss', 'takeProfit', 'invalidationCondition',
+                         'status', 'tradeLogId', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'symbol', 'side', 'quantity', 'entryPrice',
+                         'notionalUsd', 'stopLoss', 'takeProfit', 'invalidationCondition',
+                         'status', 'exitPrice', 'realizedPnlUsd', 'tradeLogId',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().status == 'OPEN' &&
+                       isValidPosition(incoming(), userId);
+
+      // Terminal state locking: only OPEN -> CLOSED_* transitions permitted; entry metrics immutable
+      allow update: if isOwner(userId) &&
+                       isValidId(positionId) &&
+                       isValidPosition(incoming(), userId) &&
+                       existing().status == 'OPEN' &&
+                       incoming().status in ['CLOSED_TP', 'CLOSED_SL', 'CLOSED_MANUAL'] &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().symbol == existing().symbol &&
+                       incoming().side == existing().side &&
+                       incoming().quantity == existing().quantity &&
+                       incoming().entryPrice == existing().entryPrice &&
+                       incoming().notionalUsd == existing().notionalUsd &&
+                       incoming().tradeLogId == existing().tradeLogId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'exitPrice', 'realizedPnlUsd', 'updatedAt'
+                       ]);
+
+      allow delete: if false;
+    }
+
+    match /users/{userId}/tradeLogs/{logId} {
+      allow get, list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(logId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'symbol', 'outcome', 'executionMode',
+                         'scoutSummary', 'analystThesis', 'invalidationCondition',
+                         'skepticVerdict', 'riskDecision', 'executorReport',
+                         'direction', 'approvedNotionalUsd', 'status',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'symbol', 'outcome', 'executionMode',
+                         'scoutSummary', 'analystThesis', 'invalidationCondition',
+                         'skepticVerdict', 'riskDecision', 'executorReport',
+                         'direction', 'approvedNotionalUsd', 'fillPrice', 'fillQuantity',
+                         'stopLoss', 'takeProfit', 'binanceOrderId', 'status',
+                         'exitPrice', 'realizedPnlUsd', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTradeLog(incoming(), userId);
+
+      // Terminal state locking: only OPEN -> CLOSED update allowed to record exit fill & PnL
+      allow update: if isOwner(userId) &&
+                       isValidId(logId) &&
+                       isValidTradeLog(incoming(), userId) &&
+                       existing().status == 'OPEN' &&
+                       incoming().status == 'CLOSED' &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'exitPrice', 'realizedPnlUsd', 'executorReport', 'updatedAt'
+                       ]);
+
+      // Immutable ledger: losing trades cannot disappear from history
+      allow delete: if false;
+    }
+  }
+}

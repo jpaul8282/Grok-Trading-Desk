@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-groktrad-e3e76832-45ca-4e66-b502-1c4b8f9f362a</string>
+    <string name="recaptcha_site_key" translatable="false">6LfmNkEuAAAAAOaZtFRJulMVX3NLA8pVDkW0TTQo</string>
+</resources>

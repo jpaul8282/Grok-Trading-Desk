@@ -1,0 +1,143 @@
+{
+  "entities": {
+    "DeskConfig": {
+      "title": "DeskConfig",
+      "description": "User risk guardrails, execution mode, watchlist, and six-agent trading desk directive.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "executionMode": { "type": "string", "enum": ["PAPER", "BINANCE_TESTNET", "BINANCE_LIVE"] },
+        "paperCashUsdt": { "type": "number", "description": "Available USDT cash in Paper Sandbox mode" },
+        "maxPositionPct": { "type": "number", "description": "Max percentage of portfolio in one position" },
+        "maxRiskPerTradePct": { "type": "number", "description": "Max risk per trade percentage" },
+        "dailyLossLimitUsd": { "type": "number", "description": "Account-level daily loss limit in USD" },
+        "maxOpenPositions": { "type": "integer", "description": "Maximum concurrent open positions" },
+        "watchedPairs": { "type": "string", "description": "List of Binance trading pairs monitored by SCOUT" },
+        "deskDirective": { "type": "string", "description": "Prompt directive guiding the 6-agent desk" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": [
+        "userId",
+        "executionMode",
+        "paperCashUsdt",
+        "maxPositionPct",
+        "maxRiskPerTradePct",
+        "dailyLossLimitUsd",
+        "maxOpenPositions",
+        "watchedPairs",
+        "deskDirective",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TradePosition": {
+      "title": "TradePosition",
+      "description": "Tracked open or closed trading position with immutable entry parameters and invalidation rule.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "symbol": { "type": "string", "description": "Binance symbol e.g. BTCUSDT" },
+        "side": { "type": "string", "enum": ["LONG"] },
+        "quantity": { "type": "number" },
+        "entryPrice": { "type": "number" },
+        "notionalUsd": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "takeProfit": { "type": "number" },
+        "invalidationCondition": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "CLOSED_TP", "CLOSED_SL", "CLOSED_MANUAL"] },
+        "exitPrice": { "type": "number" },
+        "realizedPnlUsd": { "type": "number" },
+        "tradeLogId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "symbol",
+        "side",
+        "quantity",
+        "entryPrice",
+        "notionalUsd",
+        "stopLoss",
+        "takeProfit",
+        "invalidationCondition",
+        "status",
+        "tradeLogId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TradeLog": {
+      "title": "TradeLog",
+      "description": "Immutable six-agent trading desk decision, approval, fill, and outcome ledger recorded by LOGGER.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "EXECUTED_PAPER",
+            "EXECUTED_BINANCE",
+            "REJECTED_BY_SKEPTIC",
+            "REJECTED_BY_RISK",
+            "NO_TRADE_NO_EVIDENCE",
+            "NO_TRADE_NOISE",
+            "HALTED_TOOL_FAILURE"
+          ]
+        },
+        "executionMode": { "type": "string", "enum": ["PAPER", "BINANCE_TESTNET", "BINANCE_LIVE"] },
+        "scoutSummary": { "type": "string" },
+        "analystThesis": { "type": "string" },
+        "invalidationCondition": { "type": "string" },
+        "skepticVerdict": { "type": "string" },
+        "riskDecision": { "type": "string" },
+        "executorReport": { "type": "string" },
+        "direction": { "type": "string", "enum": ["LONG", "FLAT"] },
+        "approvedNotionalUsd": { "type": "number" },
+        "fillPrice": { "type": "number" },
+        "fillQuantity": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "takeProfit": { "type": "number" },
+        "binanceOrderId": { "type": "string" },
+        "status": { "type": "string", "enum": ["LOGGED_ONLY", "OPEN", "CLOSED"] },
+        "exitPrice": { "type": "number" },
+        "realizedPnlUsd": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "symbol",
+        "outcome",
+        "executionMode",
+        "scoutSummary",
+        "analystThesis",
+        "invalidationCondition",
+        "skepticVerdict",
+        "riskDecision",
+        "executorReport",
+        "direction",
+        "approvedNotionalUsd",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/DeskConfig" },
+      "description": "User trading desk risk parameters and watchlist configuration."
+    },
+    "/users/{userId}/positions/{positionId}": {
+      "schema": { "$ref": "#/entities/TradePosition" },
+      "description": "User paper/tracked positions with terminal-state closure locking."
+    },
+    "/users/{userId}/tradeLogs/{logId}": {
+      "schema": { "$ref": "#/entities/TradeLog" },
+      "description": "Non-deletable six-agent decision and trade outcome audit log."
+    }
+  }
+}
