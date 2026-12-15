@@ -184,6 +184,7 @@ fun SentinelDeskMainShell(
     val marketDetail by viewModel.marketDetail.collectAsStateWithLifecycle()
     val pipelineState by viewModel.pipelineState.collectAsStateWithLifecycle()
     val credentials by viewModel.binanceCredentials.collectAsStateWithLifecycle()
+    val verification by viewModel.securityVerification.collectAsStateWithLifecycle()
     val binanceStatus by viewModel.binanceStatusMessage.collectAsStateWithLifecycle()
     val actionNotice by viewModel.actionNotice.collectAsStateWithLifecycle()
 
@@ -345,7 +346,9 @@ fun SentinelDeskMainShell(
                                     config = config,
                                     pipelineState = pipelineState,
                                     onRunPipeline = { target -> viewModel.runSixAgentDesk(target) },
-                                    onSaveDirective = { directive -> viewModel.saveDeskDirective(directive) }
+                                    onSaveDirective = { directive -> viewModel.saveDeskDirective(directive) },
+                                    credentials = credentials,
+                                    verification = verification
                                 )
                             }
 
@@ -357,6 +360,7 @@ fun SentinelDeskMainShell(
                                 SettingsScreen(
                                     config = config,
                                     credentials = credentials,
+                                    verification = verification,
                                     binanceStatusMessage = binanceStatus,
                                     userEmail = userEmail,
                                     onSaveRiskAndMode = { mode, maxPos, maxRisk, dailyLoss, maxOpen, pairs ->
@@ -373,6 +377,8 @@ fun SentinelDeskMainShell(
                                     onSaveAndTestBinance = { key, secret, testnet ->
                                         viewModel.saveAndTestBinanceKeys(key, secret, testnet)
                                     },
+                                    onReverifyPermissions = { viewModel.reverifyBinancePermissions() },
+                                    onSetTradingAuthorized = { authorized -> viewModel.setTradingAuthorized(authorized) },
                                     onClearBinance = { viewModel.clearBinanceKeys() },
                                     onSignOut = {
                                         signOut(

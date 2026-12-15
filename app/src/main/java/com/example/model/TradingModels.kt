@@ -22,6 +22,7 @@ enum class TradeOutcome(val wireValue: String, val label: String, val isTradeExe
     EXECUTED_BINANCE("EXECUTED_BINANCE", "Executed (Binance)", true),
     REJECTED_BY_SKEPTIC("REJECTED_BY_SKEPTIC", "Killed by Skeptic", false),
     REJECTED_BY_RISK("REJECTED_BY_RISK", "Rejected by Risk", false),
+    BLOCKED_READ_ONLY("BLOCKED_READ_ONLY", "Blocked (Read-Only)", false),
     NO_TRADE_NO_EVIDENCE("NO_TRADE_NO_EVIDENCE", "No Evidence", false),
     NO_TRADE_NOISE("NO_TRADE_NOISE", "Noise Filtered", false),
     HALTED_TOOL_FAILURE("HALTED_TOOL_FAILURE", "Halted (Tool Error)", false);

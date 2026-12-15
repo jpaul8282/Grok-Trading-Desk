@@ -71,6 +71,7 @@ fun AuditLogScreen(
             LogFilter.VETOED -> tradeLogs.filter {
                 it.outcomeEnum == TradeOutcome.REJECTED_BY_SKEPTIC ||
                     it.outcomeEnum == TradeOutcome.REJECTED_BY_RISK ||
+                    it.outcomeEnum == TradeOutcome.BLOCKED_READ_ONLY ||
                     it.outcomeEnum == TradeOutcome.NO_TRADE_NO_EVIDENCE ||
                     it.outcomeEnum == TradeOutcome.NO_TRADE_NOISE
             }

@@ -43,7 +43,23 @@ data class BinanceBalanceDto(
 data class BinanceAccountDto(
     @Json(name = "canTrade") val canTrade: Boolean = false,
     @Json(name = "accountType") val accountType: String = "",
+    @Json(name = "permissions") val permissions: List<String> = emptyList(),
     @Json(name = "balances") val balances: List<BinanceBalanceDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceApiRestrictionsDto(
+    @Json(name = "ipRestrict") val ipRestrict: Boolean = false,
+    @Json(name = "createTime") val createTime: Long = 0L,
+    @Json(name = "enableWithdrawals") val enableWithdrawals: Boolean = false,
+    @Json(name = "enableInternalTransfer") val enableInternalTransfer: Boolean = false,
+    @Json(name = "permitsUniversalTransfer") val permitsUniversalTransfer: Boolean = false,
+    @Json(name = "enableVanillaOptions") val enableVanillaOptions: Boolean = false,
+    @Json(name = "enableReading") val enableReading: Boolean = false,
+    @Json(name = "enableFutures") val enableFutures: Boolean = false,
+    @Json(name = "enableMargin") val enableMargin: Boolean = false,
+    @Json(name = "enableSpotAndMarginTrading") val enableSpotAndMarginTrading: Boolean = false,
+    @Json(name = "tradingAuthorityExpirationTime") val tradingAuthorityExpirationTime: Long? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -96,6 +112,14 @@ interface BinanceApiService {
         @Query("recvWindow") recvWindow: Long,
         @Query("signature") signature: String
     ): BinanceAccountDto
+
+    @GET("sapi/v1/account/apiRestrictions")
+    suspend fun getApiRestrictions(
+        @Header("X-MBX-APIKEY") apiKey: String,
+        @Query("timestamp") timestamp: Long,
+        @Query("recvWindow") recvWindow: Long,
+        @Query("signature") signature: String
+    ): BinanceApiRestrictionsDto
 
     @POST("api/v3/order")
     suspend fun placeMarketBuyOrder(

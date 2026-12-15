@@ -22,6 +22,8 @@ import com.example.model.PipelineRunState
 import com.example.model.PortfolioSummary
 import com.example.model.TradeLog
 import com.example.model.TradePosition
+import com.example.security.BinanceSecurityVerification
+import com.example.security.KeyPermissionStatus
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -107,6 +109,9 @@ class DeskViewModel(
 
     val binanceCredentials: StateFlow<BinanceCredentials> = secretsStore.credentialsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), BinanceCredentials())
+
+    val securityVerification: StateFlow<BinanceSecurityVerification?> = secretsStore.verificationFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     private val _tickersState = MutableStateFlow<Map<String, LiveTicker>>(emptyMap())
     val tickersState: StateFlow<Map<String, LiveTicker>> = _tickersState.asStateFlow()
@@ -339,6 +344,7 @@ class DeskViewModel(
         val openPositions = allPositions.filter { it.status == "OPEN" }
         val portfolio = portfolioSummary.value
         val creds = binanceCredentials.value
+        val verification = securityVerification.value
 
         if (cfg.modeEnum != ExecutionMode.PAPER && !creds.isConfigured) {
             _actionNotice.value = "Configure your Binance API Key & Secret in Config before running ${cfg.modeEnum.displayLabel}."
@@ -365,6 +371,7 @@ class DeskViewModel(
                     portfolio = portfolio,
                     openPositions = openPositions,
                     binanceCredentials = creds,
+                    binanceVerification = verification,
                     onStepUpdate = { role, stepResult, nextActive ->
                         val updated = _pipelineState.value.steps.map {
                             if (it.role == role) stepResult else it
@@ -500,20 +507,118 @@ class DeskViewModel(
 
     fun saveAndTestBinanceKeys(apiKey: String, apiSecret: String, useTestnet: Boolean) {
         viewModelScope.launch {
-            secretsStore.saveCredentials(apiKey, apiSecret, useTestnet)
-            val mode = if (useTestnet) ExecutionMode.BINANCE_TESTNET else ExecutionMode.BINANCE_LIVE
-            _binanceStatusMessage.value = "Testing HMAC-SHA256 authentication on ${mode.displayLabel}..."
-            val res = binanceRepo.fetchAccountBalances(
-                credentials = BinanceCredentials(apiKey.trim(), apiSecret.trim(), useTestnet),
-                liveTickers = _tickersState.value,
-                mode = mode
-            )
-            if (res.isSuccess) {
-                val balances = res.getOrDefault(emptyList())
-                _binanceBalances.value = balances
-                _binanceStatusMessage.value = "Connected! ${balances.size} non-zero asset balance(s) synced."
+            try {
+                secretsStore.saveCredentials(apiKey, apiSecret, useTestnet)
+                val savedCreds = secretsStore.getCredentials()
+                val mode = if (useTestnet) ExecutionMode.BINANCE_TESTNET else ExecutionMode.BINANCE_LIVE
+                _binanceStatusMessage.value = "Encrypted in Android Keystore. Verifying ${mode.displayLabel} permissions..."
+
+                val verifyRes = binanceRepo.verifyApiPermissions(savedCreds, mode)
+                val balanceRes = binanceRepo.fetchAccountBalances(
+                    credentials = savedCreds,
+                    liveTickers = _tickersState.value,
+                    mode = mode
+                )
+
+                val balances = balanceRes.getOrDefault(emptyList())
+                if (balanceRes.isSuccess) {
+                    _binanceBalances.value = balances
+                }
+
+                if (verifyRes.isSuccess) {
+                    val verification = verifyRes.getOrThrow()
+                    secretsStore.saveVerification(verification)
+                    val balancePart = if (balanceRes.isSuccess) "${balances.size} non-zero asset balance(s) synced. " else ""
+                    _binanceStatusMessage.value = "$balancePart${verification.summary}"
+                } else {
+                    val errMsg = verifyRes.exceptionOrNull()?.message ?: "Permission verification failed"
+                    secretsStore.saveVerification(
+                        BinanceSecurityVerification(
+                            status = KeyPermissionStatus.VERIFICATION_FAILED,
+                            isLiveSpotEndpoint = mode == ExecutionMode.BINANCE_LIVE,
+                            verifiedAtMs = System.currentTimeMillis(),
+                            summary = errMsg
+                        )
+                    )
+                    _binanceStatusMessage.value = errMsg
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed saving or verifying Binance credentials", e)
+                _binanceStatusMessage.value = e.message ?: "Failed to encrypt or verify credentials"
+            }
+        }
+    }
+
+    fun reverifyBinancePermissions() {
+        val creds = binanceCredentials.value
+        if (!creds.isConfigured) {
+            _actionNotice.value = "Save Binance API credentials first."
+            return
+        }
+        viewModelScope.launch {
+            val mode = if (creds.useTestnet) ExecutionMode.BINANCE_TESTNET else ExecutionMode.BINANCE_LIVE
+            _binanceStatusMessage.value = "Verifying Binance API restrictions on ${mode.displayLabel}..."
+            val verifyRes = binanceRepo.verifyApiPermissions(creds, mode)
+            if (verifyRes.isSuccess) {
+                val verification = verifyRes.getOrThrow()
+                secretsStore.saveVerification(verification)
+                _binanceStatusMessage.value = verification.summary
+                _actionNotice.value = "API permissions verified: ${verification.status.label}"
             } else {
-                _binanceStatusMessage.value = res.exceptionOrNull()?.message ?: "Connection failed"
+                val errMsg = verifyRes.exceptionOrNull()?.message ?: "Permission verification failed"
+                secretsStore.saveVerification(
+                    BinanceSecurityVerification(
+                        status = KeyPermissionStatus.VERIFICATION_FAILED,
+                        isLiveSpotEndpoint = mode == ExecutionMode.BINANCE_LIVE,
+                        verifiedAtMs = System.currentTimeMillis(),
+                        summary = errMsg
+                    )
+                )
+                _binanceStatusMessage.value = errMsg
+            }
+        }
+    }
+
+    fun setTradingAuthorized(authorized: Boolean) {
+        viewModelScope.launch {
+            if (!authorized) {
+                secretsStore.setTradingAuthorized(false)
+                _actionNotice.value = "Security Vault locked: Binance connection is strictly Read-Only."
+                return@launch
+            }
+            val creds = secretsStore.getCredentials()
+            if (!creds.isConfigured) {
+                _actionNotice.value = "Configure Binance API credentials first."
+                return@launch
+            }
+            val mode = if (creds.useTestnet) ExecutionMode.BINANCE_TESTNET else ExecutionMode.BINANCE_LIVE
+            var verification = secretsStore.getVerification()
+            if (verification == null || verification.status == KeyPermissionStatus.UNVERIFIED || verification.status == KeyPermissionStatus.VERIFICATION_FAILED) {
+                val verifyRes = binanceRepo.verifyApiPermissions(creds, mode)
+                if (verifyRes.isSuccess) {
+                    verification = verifyRes.getOrThrow()
+                    secretsStore.saveVerification(verification)
+                } else {
+                    _actionNotice.value = "Cannot authorize trading: API permission verification failed."
+                    return@launch
+                }
+            }
+
+            when {
+                verification.enableWithdrawals || verification.status == KeyPermissionStatus.REJECTED_HIGH_RISK -> {
+                    secretsStore.setTradingAuthorized(false)
+                    _actionNotice.value = "Blocked: API key has Withdrawals enabled. Disable withdrawals on Binance first."
+                }
+                !verification.enableSpotTrading || verification.status == KeyPermissionStatus.VERIFIED_READ_ONLY -> {
+                    secretsStore.setTradingAuthorized(false)
+                    _actionNotice.value = "Blocked: This Binance API key is Read-Only and cannot place orders."
+                }
+                else -> {
+                    secretsStore.setTradingAuthorized(true)
+                    _actionNotice.value = "Trading authorized for ${mode.displayLabel} (withdrawals verified OFF)."
+                }
             }
         }
     }
@@ -537,7 +642,7 @@ class DeskViewModel(
         viewModelScope.launch {
             secretsStore.clearCredentials()
             _binanceBalances.value = emptyList()
-            _binanceStatusMessage.value = "Binance API keys cleared from device."
+            _binanceStatusMessage.value = "Encrypted Binance API keys wiped from device."
         }
     }
 

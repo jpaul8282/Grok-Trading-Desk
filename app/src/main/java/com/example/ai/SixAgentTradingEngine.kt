@@ -4,6 +4,7 @@ import android.util.Log
 import com.example.core.BinanceCredentials
 import com.example.data.BinanceRepository
 import com.example.data.DeskFirestoreRepository
+import com.example.data.SecurityPolicyBlockedException
 import com.example.model.AgentRole
 import com.example.model.AgentStepResult
 import com.example.model.AgentStepStatus
@@ -20,6 +21,9 @@ import com.example.model.SkepticOutput
 import com.example.model.TradeLog
 import com.example.model.TradeOutcome
 import com.example.model.TradePosition
+import com.example.security.BinancePermissionVerifier
+import com.example.security.BinanceSecurityVerification
+import com.example.security.TradeAuthorizationDecision
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -197,6 +201,7 @@ class SixAgentTradingEngine(
         portfolio: PortfolioSummary,
         openPositions: List<TradePosition>,
         binanceCredentials: BinanceCredentials,
+        binanceVerification: BinanceSecurityVerification? = null,
         onStepUpdate: (AgentRole, AgentStepResult, AgentRole?) -> Unit
     ): Pair<TradeOutcome, String?> {
         val mode = config.modeEnum
@@ -711,22 +716,58 @@ class SixAgentTradingEngine(
             onStepUpdate(AgentRole.LOGGER, AgentStepResult(AgentRole.LOGGER, AgentStepStatus.PASSED, "Audit record committed ($logId)", "Immutable TradeLog & Position saved to Firestore."), null)
             TradeOutcome.EXECUTED_PAPER to logId
         } else {
+            // Live verification gate before any signed order placement
+            val effectiveVerification = if (binanceVerification == null && binanceCredentials.tradingAuthorized) {
+                binanceRepository.verifyApiPermissions(binanceCredentials, mode).getOrNull()
+            } else {
+                binanceVerification
+            }
+            when (val authDecision = BinancePermissionVerifier.authorizeOrderExecution(mode, binanceCredentials, effectiveVerification)) {
+                is TradeAuthorizationDecision.Blocked -> {
+                    onStepUpdate(
+                        AgentRole.EXECUTOR,
+                        AgentStepResult(
+                            AgentRole.EXECUTOR,
+                            AgentStepStatus.VETOED,
+                            "Blocked: Read-Only Security Lock",
+                            authDecision.reason,
+                            System.currentTimeMillis() - execStart
+                        ),
+                        AgentRole.LOGGER
+                    )
+                    val logId = recordLogStrict(
+                        userId, sealedOrder.symbol, TradeOutcome.BLOCKED_READ_ONLY, mode,
+                        scoutOutput.evidenceSummary, analystOutput.thesis, sealedOrder.invalidationCondition,
+                        skepticText, riskSummary, "Security policy blocked execution: ${authDecision.reason}",
+                        "FLAT", sealedOrder.notionalUsd, onStepUpdate
+                    )
+                    return TradeOutcome.BLOCKED_READ_ONLY to logId
+                }
+                is TradeAuthorizationDecision.Allowed -> Unit
+            }
+
             // Real Binance Spot or Binance Spot Testnet execution
             val orderRes = binanceRepository.placeSignedMarketBuy(
                 credentials = binanceCredentials,
+                verification = effectiveVerification,
                 symbol = sealedOrder.symbol,
                 quoteOrderUsd = sealedOrder.notionalUsd,
                 mode = mode
             )
             if (orderRes.isFailure) {
-                val err = orderRes.exceptionOrNull()?.message ?: "Binance order rejected"
-                onStepUpdate(AgentRole.EXECUTOR, AgentStepResult(AgentRole.EXECUTOR, AgentStepStatus.HALTED, "Binance order failed", err, System.currentTimeMillis() - execStart), AgentRole.LOGGER)
+                val ex = orderRes.exceptionOrNull()
+                val err = ex?.message ?: "Binance order rejected"
+                val isPolicyBlock = ex is SecurityPolicyBlockedException
+                val outcome = if (isPolicyBlock) TradeOutcome.BLOCKED_READ_ONLY else TradeOutcome.HALTED_TOOL_FAILURE
+                val stepStatus = if (isPolicyBlock) AgentStepStatus.VETOED else AgentStepStatus.HALTED
+                val headline = if (isPolicyBlock) "Blocked: Read-Only Security Lock" else "Binance order failed"
+                onStepUpdate(AgentRole.EXECUTOR, AgentStepResult(AgentRole.EXECUTOR, stepStatus, headline, err, System.currentTimeMillis() - execStart), AgentRole.LOGGER)
                 val logId = recordLogStrict(
-                    userId, sealedOrder.symbol, TradeOutcome.HALTED_TOOL_FAILURE, mode,
+                    userId, sealedOrder.symbol, outcome, mode,
                     scoutOutput.evidenceSummary, analystOutput.thesis, sealedOrder.invalidationCondition,
                     skepticText, riskSummary, "Binance order error: $err", "FLAT", sealedOrder.notionalUsd, onStepUpdate
                 )
-                return TradeOutcome.HALTED_TOOL_FAILURE to logId
+                return outcome to logId
             }
 
             val fill = orderRes.getOrThrow()

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,12 +50,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.core.BinanceCredentials
 import com.example.model.AgentStepResult
 import com.example.model.AgentStepStatus
 import com.example.model.DEFAULT_DESK_DIRECTIVE
 import com.example.model.DeskConfig
+import com.example.model.ExecutionMode
 import com.example.model.PipelineRunState
 import com.example.model.TradeOutcome
+import com.example.security.BinanceSecurityVerification
+import com.example.security.EffectiveAccessMode
 import com.example.ui.theme.AmberRisk
 import com.example.ui.theme.CrimsonLoss
 import com.example.ui.theme.CyanTelemetry
@@ -66,6 +71,8 @@ fun DeskScreen(
     pipelineState: PipelineRunState,
     onRunPipeline: (String?) -> Unit,
     onSaveDirective: (String) -> Unit,
+    credentials: BinanceCredentials = BinanceCredentials(),
+    verification: BinanceSecurityVerification? = null,
     modifier: Modifier = Modifier
 ) {
     var selectedTarget by remember { mutableStateOf("AUTO") }
@@ -106,6 +113,48 @@ fun DeskScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+
+                    if (config.modeEnum != ExecutionMode.PAPER) {
+                        val effectiveMode = verification?.effectiveAccessMode(credentials.tradingAuthorized)
+                            ?: EffectiveAccessMode.READ_ONLY_ENFORCED
+                        val pillColor = when (effectiveMode) {
+                            EffectiveAccessMode.READ_ONLY_ENFORCED -> CyanTelemetry
+                            EffectiveAccessMode.TRADING_AUTHORIZED -> AmberRisk
+                            EffectiveAccessMode.BLOCKED_HIGH_RISK -> CrimsonLoss
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = pillColor.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, pillColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = "Security Vault Policy",
+                                    tint = pillColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = when (effectiveMode) {
+                                        EffectiveAccessMode.READ_ONLY_ENFORCED ->
+                                            "SECURITY VAULT: READ-ONLY ENFORCED (EXECUTOR will block live orders)"
+                                        EffectiveAccessMode.TRADING_AUTHORIZED ->
+                                            "SECURITY VAULT: TRADING AUTHORIZED (${config.modeEnum.displayLabel}, withdrawals OFF)"
+                                        EffectiveAccessMode.BLOCKED_HIGH_RISK ->
+                                            "SECURITY VAULT: KEY BLOCKED (Withdrawals enabled on Binance API key)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = pillColor
+                                )
+                            }
                         }
                     }
 

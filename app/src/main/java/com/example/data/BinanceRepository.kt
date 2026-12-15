@@ -8,6 +8,9 @@ import com.example.model.KlineCandle
 import com.example.model.LiveTicker
 import com.example.model.OrderBookLevel
 import com.example.model.OrderBookSnapshot
+import com.example.security.BinancePermissionVerifier
+import com.example.security.BinanceSecurityVerification
+import com.example.security.TradeAuthorizationDecision
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.CancellationException
@@ -48,6 +51,8 @@ data class BinanceOrderFillResult(
     val quoteSpent: Double,
     val avgFillPrice: Double
 )
+
+class SecurityPolicyBlockedException(message: String) : IllegalStateException(message)
 
 class BinanceRepository {
 
@@ -344,14 +349,91 @@ class BinanceRepository {
         }
     }
 
+    /**
+     * Queries Binance signed endpoints (`GET /api/v3/account` and, on Live Spot,
+     * `GET /sapi/v1/account/apiRestrictions`) to verify whether the API key is
+     * strictly Read-Only, permits Spot trading, or has dangerous withdrawal permissions.
+     */
+    suspend fun verifyApiPermissions(
+        credentials: BinanceCredentials,
+        mode: ExecutionMode
+    ): Result<BinanceSecurityVerification> = withContext(Dispatchers.IO) {
+        if (!credentials.isConfigured) {
+            return@withContext Result.failure(IllegalStateException("Binance API Key & Secret are not configured."))
+        }
+        try {
+            val api = apiFor(mode)
+            val serverTime = try {
+                api.getServerTime().serverTime
+            } catch (_: Exception) {
+                System.currentTimeMillis()
+            }
+            val recvWindow = 5000L
+            val accountQuery = "timestamp=$serverTime&recvWindow=$recvWindow"
+            val accountSig = signHmacSha256(accountQuery, credentials.apiSecret)
+            val account = api.getAccount(
+                apiKey = credentials.apiKey,
+                timestamp = serverTime,
+                recvWindow = recvWindow,
+                signature = accountSig
+            )
+
+            var restrictions: BinanceApiRestrictionsDto? = null
+            if (mode == ExecutionMode.BINANCE_LIVE) {
+                val rTime = try {
+                    api.getServerTime().serverTime
+                } catch (_: Exception) {
+                    System.currentTimeMillis()
+                }
+                val rQuery = "timestamp=$rTime&recvWindow=$recvWindow"
+                val rSig = signHmacSha256(rQuery, credentials.apiSecret)
+                restrictions = try {
+                    api.getApiRestrictions(
+                        apiKey = credentials.apiKey,
+                        timestamp = rTime,
+                        recvWindow = recvWindow,
+                        signature = rSig
+                    )
+                } catch (httpErr: HttpException) {
+                    if (httpErr.code() == 404) {
+                        null
+                    } else {
+                        throw httpErr
+                    }
+                }
+            }
+
+            val verification = BinancePermissionVerifier.evaluatePermissions(
+                account = account,
+                restrictions = restrictions,
+                isLiveSpotEndpoint = mode == ExecutionMode.BINANCE_LIVE
+            )
+            Result.success(verification)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpException) {
+            val errBody = e.response()?.errorBody()?.string().orEmpty()
+            Log.e(TAG, "Binance permission verification HTTP ${e.code()}: $errBody")
+            Result.failure(IllegalStateException("Binance verification HTTP ${e.code()}: ${errBody.ifBlank { e.message() }}"))
+        } catch (e: Exception) {
+            Log.e(TAG, "Binance permission verification failed", e)
+            Result.failure(e)
+        }
+    }
+
     suspend fun placeSignedMarketBuy(
         credentials: BinanceCredentials,
+        verification: BinanceSecurityVerification?,
         symbol: String,
         quoteOrderUsd: Double,
         mode: ExecutionMode
     ): Result<BinanceOrderFillResult> = withContext(Dispatchers.IO) {
-        if (!credentials.isConfigured) {
-            return@withContext Result.failure(IllegalStateException("Binance API credentials missing for live execution."))
+        when (val decision = BinancePermissionVerifier.authorizeOrderExecution(mode, credentials, verification)) {
+            is TradeAuthorizationDecision.Blocked -> {
+                Log.w(TAG, "Order blocked by Security Vault: ${decision.reason}")
+                return@withContext Result.failure(SecurityPolicyBlockedException(decision.reason))
+            }
+            is TradeAuthorizationDecision.Allowed -> Unit
         }
         try {
             val api = apiFor(mode)

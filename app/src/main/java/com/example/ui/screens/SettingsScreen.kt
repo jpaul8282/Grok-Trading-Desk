@@ -22,7 +22,9 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,12 +45,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.core.BinanceCredentials
 import com.example.model.DeskConfig
 import com.example.model.ExecutionMode
+import com.example.security.BinanceSecurityVerification
+import com.example.security.EffectiveAccessMode
+import com.example.security.KeyPermissionStatus
 import com.example.ui.theme.AmberRisk
 import com.example.ui.theme.CrimsonLoss
 import com.example.ui.theme.CyanTelemetry
@@ -61,6 +68,7 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     config: DeskConfig,
     credentials: BinanceCredentials,
+    verification: BinanceSecurityVerification?,
     binanceStatusMessage: String?,
     userEmail: String?,
     onSaveRiskAndMode: (
@@ -73,6 +81,8 @@ fun SettingsScreen(
     ) -> Unit,
     onResetPaperCash: () -> Unit,
     onSaveAndTestBinance: (apiKey: String, apiSecret: String, useTestnet: Boolean) -> Unit,
+    onReverifyPermissions: () -> Unit,
+    onSetTradingAuthorized: (Boolean) -> Unit,
     onClearBinance: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
@@ -85,8 +95,8 @@ fun SettingsScreen(
     var watchedPairs by remember(config.watchedPairs) { mutableStateOf(config.watchedPairs) }
     var newPairInput by remember { mutableStateOf("") }
 
-    var apiKeyInput by remember(credentials.apiKey) { mutableStateOf(credentials.apiKey) }
-    var apiSecretInput by remember(credentials.apiSecret) { mutableStateOf(credentials.apiSecret) }
+    var apiKeyInput by remember { mutableStateOf("") }
+    var apiSecretInput by remember { mutableStateOf("") }
     var useTestnet by remember(credentials.useTestnet) { mutableStateOf(credentials.useTestnet) }
 
     LazyColumn(
@@ -296,7 +306,7 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Binance Spot / Testnet HMAC API Integration
+        // 2. Security Vault & Binance Spot / Testnet HMAC API Integration
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -313,23 +323,169 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Key, contentDescription = null, tint = AmberRisk)
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = EmeraldPrimary)
                         Text(
-                            text = "BINANCE API CREDENTIALS (HMAC-SHA256)",
+                            text = "SECURITY VAULT & BINANCE API",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                     Text(
-                        text = "Stored locally on-device in Jetpack DataStore. Used for signed Spot/Testnet balances and locked EXECUTOR orders.",
+                        text = "Credentials are encrypted at rest with Android Keystore (AES-256-GCM). Connections default strictly to Read-Only unless trading is verified and explicitly authorized.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
+                    // Encrypted Vault & Effective Access Summary
+                    if (credentials.isConfigured) {
+                        val effectiveMode = verification?.effectiveAccessMode(credentials.tradingAuthorized)
+                            ?: EffectiveAccessMode.READ_ONLY_ENFORCED
+                        val policyColor = when (effectiveMode) {
+                            EffectiveAccessMode.READ_ONLY_ENFORCED -> CyanTelemetry
+                            EffectiveAccessMode.TRADING_AUTHORIZED -> AmberRisk
+                            EffectiveAccessMode.BLOCKED_HIGH_RISK -> CrimsonLoss
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, policyColor.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = "Encrypted Keystore",
+                                            tint = EmeraldPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Key: ${credentials.maskedApiKey}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = policyColor.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = effectiveMode.label.uppercase(Locale.US),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = policyColor,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "Vault: ${credentials.encryptionAlgorithm.ifBlank { "AES-256-GCM" }} • Network: ${if (credentials.useTestnet) "Spot Testnet" else "Live Spot"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                // Verified Permission Chips
+                                if (verification != null) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        PermissionBadge(
+                                            label = if (verification.enableReading) "Reading: ON" else "Reading: OFF",
+                                            color = if (verification.enableReading) EmeraldPrimary else CrimsonLoss
+                                        )
+                                        PermissionBadge(
+                                            label = if (verification.enableSpotTrading) "Spot Key: YES" else "Spot Key: READ-ONLY",
+                                            color = if (verification.enableSpotTrading) AmberRisk else CyanTelemetry
+                                        )
+                                        PermissionBadge(
+                                            label = if (verification.enableWithdrawals) "Withdrawals: DANGER" else "Withdrawals: OFF",
+                                            color = if (verification.enableWithdrawals) CrimsonLoss else EmeraldPrimary
+                                        )
+                                        if (verification.isLiveSpotEndpoint) {
+                                            PermissionBadge(
+                                                label = if (verification.ipRestricted) "IP Whitelist: ON" else "IP Whitelist: OFF",
+                                                color = if (verification.ipRestricted) EmeraldPrimary else AmberRisk
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Explicit Trade Execution Authorization Switch
+                                val canAuthorizeTrading = verification?.status == KeyPermissionStatus.VERIFIED_TRADING_ENABLED &&
+                                    verification.enableSpotTrading &&
+                                    !verification.enableWithdrawals
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = "Authorize Live Order Execution",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = when {
+                                                verification?.enableWithdrawals == true ->
+                                                    "Blocked: Disable withdrawals on Binance key first."
+                                                verification?.status == KeyPermissionStatus.VERIFIED_READ_ONLY ->
+                                                    "Locked Read-Only: Binance key does not allow Spot orders."
+                                                verification == null || verification.status == KeyPermissionStatus.UNVERIFIED || verification.status == KeyPermissionStatus.VERIFICATION_FAILED ->
+                                                    "Verify API permissions before authorizing execution."
+                                                credentials.tradingAuthorized ->
+                                                    "Authorized: EXECUTOR can place signed orders."
+                                                else ->
+                                                    "Read-Only Enforced: Portfolio sync works; orders stay blocked."
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = credentials.tradingAuthorized,
+                                        enabled = canAuthorizeTrading || credentials.tradingAuthorized,
+                                        onCheckedChange = { onSetTradingAuthorized(it) },
+                                        modifier = Modifier.testTag("authorize_trading_switch")
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = onReverifyPermissions,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("reverify_binance_permissions_button")
+                                ) {
+                                    Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Re-Verify API Permissions")
+                                }
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = apiKeyInput,
                         onValueChange = { apiKeyInput = it },
-                        label = { Text("Binance API Key") },
+                        label = { Text(if (credentials.isConfigured) "Rotate Binance API Key" else "Binance API Key") },
+                        placeholder = {
+                            if (credentials.isConfigured) Text("Encrypted (${credentials.maskedApiKey}) — enter new key to replace")
+                        },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -339,7 +495,10 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = apiSecretInput,
                         onValueChange = { apiSecretInput = it },
-                        label = { Text("Binance API Secret") },
+                        label = { Text(if (credentials.isConfigured) "Rotate Binance API Secret" else "Binance API Secret") },
+                        placeholder = {
+                            if (credentials.isConfigured) Text("Encrypted in Android Keystore")
+                        },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier
@@ -383,14 +542,18 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Button(
-                            onClick = { onSaveAndTestBinance(apiKeyInput, apiSecretInput, useTestnet) },
+                            onClick = {
+                                onSaveAndTestBinance(apiKeyInput, apiSecretInput, useTestnet)
+                                apiKeyInput = ""
+                                apiSecretInput = ""
+                            },
                             enabled = apiKeyInput.isNotBlank() && apiSecretInput.isNotBlank(),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("save_test_binance_button")
                         ) {
-                            Text("Save & Test Connection")
+                            Text("Encrypt, Save & Verify")
                         }
                         OutlinedButton(
                             onClick = {
@@ -399,9 +562,11 @@ fun SettingsScreen(
                                 onClearBinance()
                             },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = CrimsonLoss),
-                            modifier = Modifier.height(48.dp)
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("clear_binance_keys_button")
                         ) {
-                            Text("Clear")
+                            Text("Wipe Vault")
                         }
                     }
                 }
@@ -451,5 +616,21 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PermissionBadge(label: String, color: Color) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = color.copy(alpha = 0.14f),
+        modifier = Modifier.border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
     }
 }
